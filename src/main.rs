@@ -1,164 +1,153 @@
-//! SigmaOS-build-isolation — CLI over the persistent isolation store.
+//! SigmaOS-build-isolation — bubblewrap sandbox CLI.
 //!
 //! Commands:
-//!   isolation add <id> <name> [kind] [detail]
-//!   isolation list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   test                        probe bwrap works (`--unshare-all true`)
+//!   run [opts] -- <cmd...>       run command in sandbox
+//!   argv [opts] -- <cmd...>      print the generated bwrap argv
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_BUILD_ISOLATION_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/build-isolation.db`.
+//! Options (before `--`):
+//!   --net                       keep network (default: unshared)
+//!   --userns|--nounshare-user   toggle user ns (default on)
+//!   --bind SRC:DST[:ro]         add bind mount (repeatable)
+//!   --tmpfs PATH                add tmpfs (repeatable)
+//!   --clearenv                  start with empty environment
+//!   --no-die                    don't die with parent
+//!   --no-proc                   don't mount /proc
+//!   --no-dev                    don't mount /dev
+//!   --preset minimal|build     preset sandbox profile
+//!
+//! Env: SIGMAOS_BWRAP.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use build_isolation::{BuildIsolation, Event, Isolation};
+use build_isolation::{bwrap_available, test_sandbox, Bind, Sandbox, Tmpfs};
+
+fn usage() -> ExitCode {
+    eprintln!("usage: sigmaos-build-isolation <test|run|argv> [opts] -- <cmd...>");
+    ExitCode::from(2)
+}
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("sigmaos-build-isolation: {msg}");
-    ExitCode::FAILURE
+    ExitCode::from(1)
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-build-isolation [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 isolation add <id> <name> [kind] [detail]\n\
-         \x20 isolation list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_BUILD_ISOLATION_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/build-isolation.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/build-isolation.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("build-isolation.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
+fn parse_spec(args: &[String]) -> Result<(Sandbox, Vec<String>), String> {
+    // default: full isolation like a distro build chroot
+    let mut s = Sandbox {
+        unshare_user: true,
+        unshare_net: true,
+        unshare_ipc: true,
+        unshare_pid: true,
+        unshare_uts: true,
+        unshare_cgroup: true,
+        clear_env: false,
+        die_with_parent: true,
+        proc: true,
+        dev: true,
+        binds: vec![Bind {
+            src: "/".into(),
+            dst: "/".into(),
+            ro: true,
+        }],
+        tmpfs: vec![Tmpfs { dst: "/tmp".into() }],
+        extra: Vec::new(),
+        command: Vec::new(),
+    };
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--" => {
+                s.command = args[i + 1..].to_vec();
+                return Ok((s, Vec::new()));
             }
-        } else {
-            rest.push(a.clone());
+            "--net" => s.unshare_net = false,
+            "--nounshare-user" => s.unshare_user = false,
+            "--userns" => s.unshare_user = true,
+            "--clearenv" => s.clear_env = true,
+            "--no-die" => s.die_with_parent = false,
+            "--no-proc" => s.proc = false,
+            "--no-dev" => s.dev = false,
+            "--bind" => {
+                i += 1;
+                let spec = args.get(i).ok_or("--bind needs SRC:DST[:ro]")?;
+                let parts: Vec<&str> = spec.split(':').collect();
+                if parts.len() < 2 {
+                    return Err(format!("bad --bind spec: {spec}"));
+                }
+                let ro = parts.last() == Some(&"ro");
+                let (src, dst) = if ro {
+                    (parts[0].to_string(), parts[1..parts.len() - 1].join(":"))
+                } else {
+                    (parts[0].to_string(), parts[1..].join(":"))
+                };
+                s.binds.push(Bind { src, dst, ro });
+            }
+            "--tmpfs" => {
+                i += 1;
+                let p = args.get(i).ok_or("--tmpfs needs PATH")?;
+                s.tmpfs.push(Tmpfs { dst: p.clone() });
+            }
+            "--preset" => {
+                i += 1;
+                match args.get(i).map(String::as_str) {
+                    Some("minimal") => s = Sandbox::minimal_build(),
+                    Some("build") => {} // already the default
+                    other => return Err(format!("unknown preset: {other:?}")),
+                }
+            }
+            other => return Err(format!("unknown option: {other}")),
         }
+        i += 1;
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    Ok((s, Vec::new()))
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(cmd) = args.first() else {
+        return usage();
     };
-    let mut store = match BuildIsolation::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "isolation" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_isolation(Isolation {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
+    match cmd.as_str() {
+        "test" => {
+            if !bwrap_available() {
+                return fail("bwrap not installed");
             }
-            Some("list") => {
-                for it in store.isolations() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
+            match test_sandbox() {
+                Ok(st) if st.success() => {
+                    println!("sandbox OK");
+                    ExitCode::SUCCESS
                 }
+                Ok(st) => fail(format!("sandbox probe failed: {st}")),
+                Err(e) => fail(format!("probe failed: {e}")),
             }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        }
+        "run" | "argv" => {
+            if !bwrap_available() {
+                return fail("bwrap not installed");
+            }
+            let (sandbox, _) = match parse_spec(&args[1..]) {
+                Ok(x) => x,
+                Err(e) => return fail(e),
+            };
+            if sandbox.command.is_empty() {
+                return fail("no command given (use -- <cmd...>)");
+            }
+            if cmd == "argv" {
+                println!("{}", sandbox.print_argv());
+                return ExitCode::SUCCESS;
+            }
+            match sandbox.run() {
+                Ok(st) => {
+                    if st.success() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(st.code().unwrap_or(1) as u8)
+                    }
                 }
+                Err(e) => fail(format!("run failed: {e}")),
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("isolations: {}", store.isolation_count());
-            println!("events: {}", store.event_count());
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
