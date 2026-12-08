@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-build-isolation — bubblewrap sandbox CLI.
 //!
 //! Commands:
