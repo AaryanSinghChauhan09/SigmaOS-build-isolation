@@ -1,6 +1,6 @@
 ---
 name: sigmaos-build-isolation-maintenance
-description: Maintain SigmaOS-build-isolation (system): Build Isolation
+description: "Maintain SigmaOS-build-isolation (system): Build Isolation"
 ---
 
 # SigmaOS-build-isolation Maintenance & Parity Skill
