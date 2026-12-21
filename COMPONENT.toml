@@ -7,7 +7,7 @@ description = "Build Isolation"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-build-isolation"]
 depends_on = []
 
 [maturity]
