@@ -4,7 +4,7 @@ Build Isolation
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-build-isolation`
 - **Maturity:** Implemented
 - **Language:** rust
 
