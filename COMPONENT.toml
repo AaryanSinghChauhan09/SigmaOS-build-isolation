@@ -3,7 +3,7 @@ name = "SigmaOS-build-isolation"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Build Isolation"
+description = "Build sandboxing via bubblewrap."
 upstream = []
 
 [contract]

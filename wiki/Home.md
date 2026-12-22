@@ -1,10 +1,10 @@
 # SigmaOS-build-isolation
 
-Build Isolation
+Build sandboxing via bubblewrap.
 
 ## Overview
 
-`SigmaOS-build-isolation` — Build Isolation. It follows the fleet-wide
+`SigmaOS-build-isolation` — Build sandboxing via bubblewrap.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 

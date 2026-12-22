@@ -7,7 +7,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 ## Current working status
 
 - **Component:** SigmaOS-build-isolation
-- **Description:** Build Isolation
+- **Description:** Build sandboxing via bubblewrap.
 - **Implementation:** Rust — 3 source file(s), ~513 LOC + 1 shell script(s), ~77 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 3

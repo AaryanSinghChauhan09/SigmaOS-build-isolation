@@ -1,6 +1,6 @@
 # SigmaOS-build-isolation Component Wiki
 
-Build Isolation
+Build sandboxing via bubblewrap.
 
 ## Component contract
 

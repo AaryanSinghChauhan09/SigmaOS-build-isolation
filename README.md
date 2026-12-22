@@ -1,6 +1,6 @@
 # SigmaOS-build-isolation
 
-- **Description:** Build Isolation
+- **Description:** Build sandboxing via bubblewrap.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~503 non-empty LOC
 - **Tests:** `tests/` present
