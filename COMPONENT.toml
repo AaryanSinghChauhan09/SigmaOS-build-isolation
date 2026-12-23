@@ -4,6 +4,7 @@ tier = 2
 stability = "beta"
 language = "rust"
 description = "Build sandboxing via bubblewrap."
+license = "GPL-3.0-or-later"
 upstream = []
 
 [contract]
